@@ -1,0 +1,89 @@
+services:
+
+  db:
+    image: postgres:16
+    container_name: veterinary-db
+
+    environment:
+      POSTGRES_USER: vetuser
+      POSTGRES_PASSWORD: vetpassword
+      POSTGRES_DB: vetdb
+
+    ports:
+      - "127.0.0.1:5433:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U vetuser -d vetdb
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    networks:
+      - veterinary-network
+
+
+  api:
+    build:
+      context: ./backend
+
+    container_name: veterinary-api
+
+    environment:
+      DATABASE_URL: postgresql+psycopg://vetuser:vetpassword@db:5432/vetdb
+
+    ports:
+      - "8000:8000"
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    networks:
+      - veterinary-network
+
+
+  frontend:
+    build:
+      context: ./frontend
+
+    container_name: veterinary-frontend
+
+    restart: unless-stopped
+
+    networks:
+      - veterinary-network
+
+
+  nginx:
+    image: nginx:1.27-alpine
+
+    container_name: veterinary-nginx
+
+    ports:
+      - "8080:80"
+
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+
+    depends_on:
+      - frontend
+      - api
+
+    restart: unless-stopped
+
+    networks:
+      - veterinary-network
+
+
+volumes:
+  postgres_data:
+
+
+networks:
+  veterinary-network:
+    driver: bridge

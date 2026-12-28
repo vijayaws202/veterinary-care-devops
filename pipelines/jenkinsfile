@@ -1,0 +1,123 @@
+pipeline {
+
+    agent {
+        kubernetes {
+            yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+
+    - name: python
+      image: python:3.12-slim
+      command:
+        - sleep
+      args:
+        - infinity
+      resources:
+        requests:
+          memory: "256Mi"
+          cpu: "100m"
+        limits:
+          memory: "1Gi"
+          cpu: "1000m"
+
+    - name: node
+      image: node:22-alpine
+      command:
+        - sleep
+      args:
+        - infinity
+      resources:
+        requests:
+          memory: "256Mi"
+          cpu: "100m"
+        limits:
+          memory: "1Gi"
+          cpu: "1000m"
+'''
+        }
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Verify Python') {
+            steps {
+                container('python') {
+                    sh 'python --version'
+                }
+            }
+        }
+
+        stage('Verify Node.js') {
+            steps {
+                container('node') {
+                    sh 'node --version'
+                    sh 'npm --version'
+                }
+            }
+        }
+
+        stage('Install Backend Dependencies') {
+            steps {
+                container('python') {
+                    dir('backend') {
+                        sh '''
+                            python -m pip install \
+                              -r requirements.txt \
+                              --disable-pip-version-check
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Backend Tests') {
+            steps {
+                container('python') {
+                    dir('backend') {
+                        sh 'python -m pytest -v'
+                    }
+                }
+            }
+        }
+
+        stage('Frontend Build') {
+            steps {
+                container('node') {
+                    dir('frontend') {
+                        sh 'npm ci'
+                        sh 'npm run build'
+                    }
+                }
+            }
+        }
+
+    }
+
+    post {
+
+        success {
+            echo 'CI pipeline completed successfully'
+        }
+
+        failure {
+            echo 'CI pipeline failed'
+        }
+
+        always {
+            echo 'Pipeline execution finished'
+        }
+    }
+}
