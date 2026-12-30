@@ -88,6 +88,12 @@ spec:
             steps {
                 container('python') {
                     dir('backend') {
+                        withCredentials([
+                    string(
+                        credentialsId: 'veterinary-test-db-url',
+                        variable: 'TEST_DATABASE_URL'
+                    )
+                ]) {
                         sh 'python -m pytest -v'
                     }
                 }
