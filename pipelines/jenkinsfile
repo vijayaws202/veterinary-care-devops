@@ -1,93 +1,80 @@
 pipeline {
-
     agent {
         kubernetes {
+            defaultContainer 'python'
             yaml '''
 apiVersion: v1
 kind: Pod
 spec:
   containers:
-
     - name: python
       image: python:3.12-slim
-      command:
-        - sleep
-      args:
-        - infinity
+      command: ["sleep"]
+      args: ["infinity"]
       resources:
-        requests:
-          memory: "256Mi"
-          cpu: "100m"
-        limits:
-          memory: "1Gi"
-          cpu: "1000m"
-
+        requests: {cpu: "100m", memory: "256Mi"}
+        limits: {cpu: "1000m", memory: "1Gi"}
     - name: node
       image: node:22-alpine
-      command:
-        - sleep
-      args:
-        - infinity
+      command: ["sleep"]
+      args: ["infinity"]
       resources:
-        requests:
-          memory: "256Mi"
-          cpu: "100m"
-        limits:
-          memory: "1Gi"
-          cpu: "1000m"
-
+        requests: {cpu: "100m", memory: "256Mi"}
+        limits: {cpu: "1000m", memory: "1Gi"}
     - name: postgres
       image: postgres:16
       env:
-        - name: POSTGRES_USER
-          value: vetuser
-        - name: POSTGRES_PASSWORD
-          value: testpassword
-        - name: POSTGRES_DB
-          value: vetdb_test
+        - {name: POSTGRES_USER, value: vetuser}
+        - {name: POSTGRES_PASSWORD, value: testpassword}
+        - {name: POSTGRES_DB, value: vetdb_test}
       ports:
         - containerPort: 5432
       resources:
-        requests:
-          memory: "256Mi"
-          cpu: "100m"
-        limits:
-          memory: "512Mi"
-          cpu: "500m"
+        requests: {cpu: "100m", memory: "256Mi"}
+        limits: {cpu: "500m", memory: "512Mi"}
+    - name: trivy
+      image: aquasec/trivy:latest
+      command: ["sleep"]
+      args: ["infinity"]
+      resources:
+        requests: {cpu: "100m", memory: "128Mi"}
+        limits: {cpu: "500m", memory: "1Gi"}
+    - name: sonar-scanner
+      image: sonarsource/sonar-scanner-cli:latest
+      command: ["sleep"]
+      args: ["infinity"]
+      env:
+        - {name: SONAR_USER_HOME, value: /tmp/.sonar}
+      resources:
+        requests: {cpu: "100m", memory: "512Mi"}
+        limits: {cpu: "1000m", memory: "2Gi"}
 '''
         }
     }
 
     environment {
+        // Ephemeral test database in the same Kubernetes agent Pod.
         DATABASE_URL = 'postgresql+psycopg://vetuser:testpassword@localhost:5432/vetdb_test'
-
         TEST_DATABASE_URL = 'postgresql+psycopg://vetuser:testpassword@localhost:5432/vetdb_test'
     }
 
     options {
         timestamps()
         disableConcurrentBuilds()
+        skipDefaultCheckout(true)
     }
 
     stages {
-
         stage('Checkout') {
-            steps {
-                checkout scm
-            }
+            steps { checkout scm }
         }
 
         stage('Verify Tools') {
             steps {
-
-                container('python') {
-                    sh 'python --version'
-                }
-
-                container('node') {
-                    sh 'node --version'
-                    sh 'npm --version'
-                }
+                container('python') { sh 'python --version' }
+                container('node') { sh 'node --version && npm --version' }
+                container('trivy') { sh 'trivy --version' }
+                container('sonar-scanner') { sh 'sonar-scanner --version' }
             }
         }
 
@@ -95,99 +82,56 @@ spec:
             steps {
                 container('python') {
                     dir('backend') {
-                        sh '''
-                            python -m pip install \
-                              -r requirements.txt \
-                              pytest httpx
-                        '''
+                        sh 'python -m pip install --no-cache-dir -r requirements.txt pytest pytest-cov httpx'
                     }
                 }
             }
         }
 
         stage('Wait for PostgreSQL') {
-    steps {
-        container('python') {
-            withCredentials([
-                string(
-                    credentialsId: 'veterinary-test-db-url',
-                    variable: 'TEST_DATABASE_URL'
-                )
-            ]) {
-                sh '''
-                    python - <<'PY'
+            steps {
+                container('python') {
+                    sh '''
+python - <<'PY'
 import os
 import time
 import psycopg
-from sqlalchemy.engine import make_url
-
-url = make_url(os.environ["TEST_DATABASE_URL"])
-
-if url.database != "veterinary_test":
-    raise RuntimeError(
-        "Expected veterinary_test database"
-    )
-
-if url.host != "db.veterinary.svc.cluster.local":
-    raise RuntimeError(
-        "Unexpected PostgreSQL host"
-    )
-
-# Convert SQLAlchemy URL to psycopg-compatible URL.
-conn_url = url.set(
-    drivername="postgresql"
-).render_as_string(hide_password=False)
-
-for attempt in range(10):
+for attempt in range(30):
     try:
-        with psycopg.connect(
-            conn_url,
-            connect_timeout=5
-        ) as conn:
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT 1")
-                cursor.fetchone()
-
-        print("PostgreSQL connection successful")
+        with psycopg.connect(os.environ['TEST_DATABASE_URL'], connect_timeout=5) as conn:
+            conn.execute('SELECT 1')
+        print('Ephemeral PostgreSQL test database is ready')
         break
-
     except psycopg.OperationalError:
-        print(
-            f"Waiting for PostgreSQL... "
-            f"Attempt {attempt + 1}/10"
-        )
-        time.sleep(5)
-
+        print(f'Waiting for PostgreSQL: {attempt + 1}/30')
+        time.sleep(2)
 else:
-    raise RuntimeError(
-        "PostgreSQL connection failed after 10 attempts"
-    )
+    raise SystemExit('PostgreSQL did not become ready')
 PY
-                '''
-            }
-        }
-    }
-}
- 
-
-        stage('Database Migration') {
-            steps {
-                container('python') {
-                    dir('backend') {
-                        sh 'python -m alembic upgrade head'
-                    }
+                    '''
                 }
             }
         }
 
-        stage('Backend Tests') {
+        stage('Database Migration') {
+            steps {
+                container('python') {
+                    dir('backend') { sh 'python -m alembic upgrade head' }
+                }
+            }
+        }
+
+        stage('Backend Tests and Coverage') {
             steps {
                 container('python') {
                     dir('backend') {
                         sh '''
-                            python -m pytest \
-                              -v \
-                              --junitxml=test-results.xml
+mkdir -p reports
+python -m pytest -v \
+  --cov=app \
+  --cov-report=xml:reports/coverage.xml \
+  --cov-report=html:reports/coverage \
+  --junitxml=reports/test-results.xml
                         '''
                     }
                 }
@@ -196,11 +140,7 @@ PY
 
         stage('Frontend Dependencies') {
             steps {
-                container('node') {
-                    dir('frontend') {
-                        sh 'npm ci'
-                    }
-                }
+                container('node') { dir('frontend') { sh 'npm ci' } }
             }
         }
 
@@ -209,38 +149,87 @@ PY
                 container('node') {
                     dir('frontend') {
                         sh 'npm run build'
+                        sh 'test -f dist/index.html'
                     }
                 }
             }
         }
 
-        stage('Verify Frontend Build') {
+        stage('Trivy Dependency Scan') {
             steps {
-                container('node') {
-                    dir('frontend') {
-                        sh 'test -f dist/index.html'
+                container('trivy') {
+                    sh '''
+mkdir -p reports/trivy
+trivy fs --scanners vuln --severity HIGH,CRITICAL \
+  --format json --output reports/trivy/vulnerabilities.json \
+  --exit-code 1 --no-progress \
+  --skip-dirs frontend/node_modules --skip-dirs frontend/dist .
+                    '''
+                }
+            }
+        }
+
+        stage('Trivy Secret Scan') {
+            steps {
+                container('trivy') {
+                    sh '''
+mkdir -p reports/trivy
+trivy fs --scanners secret \
+  --format json --output reports/trivy/secrets.json \
+  --exit-code 1 --no-progress \
+  --skip-dirs frontend/node_modules --skip-dirs frontend/dist .
+                    '''
+                }
+            }
+        }
+
+        stage('SonarQube Analysis') {
+            steps {
+                container('sonar-scanner') {
+                    withSonarQubeEnv('SonarQube') {
+                        sh 'sonar-scanner -Dproject.settings=security/sonar-project.properties'
                     }
+                }
+            }
+        }
+
+        stage('SonarQube Quality Gate') {
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
                 }
             }
         }
     }
 
     post {
-
         always {
-            echo "Publishing test result"
-            junit( allowEmptyResults: false,
-                  testResults: 'backend/test-results.xml'
-            )
-            echo 'Pipeline execution finished'
+            script {
+                if (fileExists('backend/reports/test-results.xml')) {
+                    junit allowEmptyResults: false, testResults: 'backend/reports/test-results.xml'
+                } else {
+                    echo 'JUnit report unavailable (test stage may not have run).'
+                }
+                if (fileExists('backend/reports/coverage/index.html')) {
+                    publishHTML(target: [
+                        reportName: 'Python Code Coverage',
+                        reportDir: 'backend/reports/coverage',
+                        reportFiles: 'index.html',
+                        keepAll: true,
+                        alwaysLinkToLastBuild: true,
+                        allowMissing: false
+                    ])
+                }
+                archiveArtifacts(
+                    artifacts: 'backend/reports/**/*.xml,backend/reports/coverage/**,reports/trivy/vulnerabilities.json,frontend/dist/**',
+                    allowEmptyArchive: true,
+                    fingerprint: true
+                )
+                // Do NOT archive raw reports/trivy/secrets.json: may expose sensitive material.
+                // SonarQube analysis and Quality Gate details are available in SonarQube.
+            }
         }
-
-        success {
-            echo 'Veterinary Care CI pipeline successful'
-        }
-
-        failure {
-            echo 'Veterinary Care CI pipeline failed'
-        }
+        success { echo 'Veterinary Care CI pipeline successful' }
+        failure { echo 'Veterinary Care CI pipeline failed; inspect stage logs and published reports' }
     }
 }
