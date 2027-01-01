@@ -228,8 +228,11 @@ PY
     post {
 
         always {
-            junit allowEmptyResults: true,
+            echo "Publishing test result"
+            junit( allowEmptyResults: false,
                   testResults: 'backend/test-results.xml'
+            )
+            echo 'Pipeline execution finished'
         }
 
         success {
