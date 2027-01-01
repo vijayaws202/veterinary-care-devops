@@ -106,35 +106,69 @@ spec:
         }
 
         stage('Wait for PostgreSQL') {
-            steps {
-                container('python') {
-                    sh '''
-                        python - <<'PY'
-import os
-import time
-import psycopg
+    steps {
+        container('python') {
+            withCredentials([
+                string(
+                    credentialsId: 'veterinary-test-db-url',
+                    variable: 'TEST_DATABASE_URL'
+                )
+            ]) {
+                sh '''
+                    python - <<'PY'
+                    import os
+                    import time
+                    import psycopg
+                    from sqlalchemy.engine import make_url
 
-for attempt in range(30):
-    try:
-        with psycopg.connect(
-            os.environ["DATABASE_URL"]
-        ) as conn:
-            conn.execute("SELECT 1")
+                    url = make_url(os.environ["TEST_DATABASE_URL"])
 
-        print("PostgreSQL is ready")
-        break
+                    if url.database != "veterinary_test":
+                        raise RuntimeError(
+                            "Expected veterinary_test database"
+                        )
 
-    except psycopg.OperationalError:
-        print("Waiting for PostgreSQL...")
-        time.sleep(2)
+                    if url.host != "db.veterinary.svc.cluster.local":
+                        raise RuntimeError(
+                            "Unexpected PostgreSQL host"
+                        )
 
-else:
-    raise SystemExit("PostgreSQL did not become ready")
-PY
-                    '''
-                }
+                    # Convert SQLAlchemy URL to psycopg-compatible URL.
+                    conn_url = url.set(
+                        drivername="postgresql"
+                    ).render_as_string(hide_password=False)
+
+                    for attempt in range(10):
+                        try:
+                            with psycopg.connect(
+                                conn_url,
+                                connect_timeout=5
+                            ) as conn:
+                                with conn.cursor() as cursor:
+                                    cursor.execute("SELECT 1")
+                                    cursor.fetchone()
+
+                            print("PostgreSQL connection successful")
+                            break
+
+                        except psycopg.OperationalError:
+                            print(
+                                f"Waiting for PostgreSQL... "
+                                f"Attempt {attempt + 1}/10"
+                            )
+                            time.sleep(5)
+
+                    else:
+                        raise RuntimeError(
+                            "PostgreSQL connection failed after 10 attempts"
+                        )
+                    PY
+                '''
             }
         }
+    }
+}
+ 
 
         stage('Database Migration') {
             steps {
