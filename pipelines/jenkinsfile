@@ -116,53 +116,53 @@ spec:
             ]) {
                 sh '''
                     python - <<'PY'
-                    import os
-                    import time
-                    import psycopg
-                    from sqlalchemy.engine import make_url
+import os
+import time
+import psycopg
+from sqlalchemy.engine import make_url
 
-                    url = make_url(os.environ["TEST_DATABASE_URL"])
+url = make_url(os.environ["TEST_DATABASE_URL"])
 
-                    if url.database != "veterinary_test":
-                        raise RuntimeError(
-                            "Expected veterinary_test database"
-                        )
+if url.database != "veterinary_test":
+    raise RuntimeError(
+        "Expected veterinary_test database"
+    )
 
-                    if url.host != "db.veterinary.svc.cluster.local":
-                        raise RuntimeError(
-                            "Unexpected PostgreSQL host"
-                        )
+if url.host != "db.veterinary.svc.cluster.local":
+    raise RuntimeError(
+        "Unexpected PostgreSQL host"
+    )
 
-                    # Convert SQLAlchemy URL to psycopg-compatible URL.
-                    conn_url = url.set(
-                        drivername="postgresql"
-                    ).render_as_string(hide_password=False)
+# Convert SQLAlchemy URL to psycopg-compatible URL.
+conn_url = url.set(
+    drivername="postgresql"
+).render_as_string(hide_password=False)
 
-                    for attempt in range(10):
-                        try:
-                            with psycopg.connect(
-                                conn_url,
-                                connect_timeout=5
-                            ) as conn:
-                                with conn.cursor() as cursor:
-                                    cursor.execute("SELECT 1")
-                                    cursor.fetchone()
+for attempt in range(10):
+    try:
+        with psycopg.connect(
+            conn_url,
+            connect_timeout=5
+        ) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
 
-                            print("PostgreSQL connection successful")
-                            break
+        print("PostgreSQL connection successful")
+        break
 
-                        except psycopg.OperationalError:
-                            print(
-                                f"Waiting for PostgreSQL... "
-                                f"Attempt {attempt + 1}/10"
-                            )
-                            time.sleep(5)
+    except psycopg.OperationalError:
+        print(
+            f"Waiting for PostgreSQL... "
+            f"Attempt {attempt + 1}/10"
+        )
+        time.sleep(5)
 
-                    else:
-                        raise RuntimeError(
-                            "PostgreSQL connection failed after 10 attempts"
-                        )
-                    PY
+else:
+    raise RuntimeError(
+        "PostgreSQL connection failed after 10 attempts"
+    )
+PY
                 '''
             }
         }
